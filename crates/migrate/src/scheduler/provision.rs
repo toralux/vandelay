@@ -653,6 +653,9 @@ pub fn record_provisioned(
         };
         record_entry(tx, entry, applied, owner, &object, at)?;
         let failure = entry_failure(applied);
+        if let Some((kind, text)) = &failure {
+            audit(tx, &object, &format!("{}: {text}", kind.as_str()), at)?;
+        }
         match failure {
             Some((FailureKind::Conflict, _)) => tally.conflicts += 1,
             Some((FailureKind::TargetUnavailable, _)) => tally.unconfirmed += 1,
@@ -687,7 +690,7 @@ pub fn record_provisioned(
                 }
             }
             None => {
-                let cleared = clear_provision_failure(tx, account.id)?;
+                let cleared = clear_provision_failure(tx, account.id, &object, at)?;
                 let moved = account.state == JobState::Selected
                     && !drifted.contains(&account.id)
                     && account
@@ -772,7 +775,12 @@ fn audit(
     .append(tx)
 }
 
-fn clear_provision_failure(tx: &Transaction<'_>, account: AccountId) -> Result<bool, ProjectError> {
+fn clear_provision_failure(
+    tx: &Transaction<'_>,
+    account: AccountId,
+    object: &str,
+    at: OffsetDateTime,
+) -> Result<bool, ProjectError> {
     let current: Option<String> = tx
         .prepare_cached("SELECT failure FROM accounts WHERE id = ?1")?
         .query_row([account.get()], |row| row.get(0))
@@ -785,6 +793,12 @@ fn clear_provision_failure(tx: &Transaction<'_>, account: AccountId) -> Result<b
     if failure.during != TaskKind::Provision {
         return Ok(false);
     }
+    audit(
+        tx,
+        object,
+        &format!("failure cleared on adoption: {}: {}", failure.kind.as_str(), failure.text),
+        at,
+    )?;
     Store(tx).set_failure(account, None)?;
     Ok(true)
 }
